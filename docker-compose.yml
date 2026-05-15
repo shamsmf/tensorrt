@@ -1,0 +1,63 @@
+# .env.llm is the single source of truth for all config — no separate .env file needed.
+#
+# Run with:
+#   docker compose --env-file .env.llm -f docker-compose-prod.yml up --build
+#
+# The --env-file flag makes Docker Compose read .env.llm for compose-time variable
+# substitution (e.g. Dockerfile.${LLM_BACKEND}). The env_file directive below
+# additionally injects the same file as runtime environment variables inside the container.
+
+services:
+
+  llm:
+    restart: unless-stopped
+    container_name: llm_engine_prod
+    env_file:
+      - .env.llm
+    build:
+      context: .
+      # Selects Dockerfile.llamacpp / Dockerfile.vllm / Dockerfile.tensorrt based on
+      # LLM_BACKEND from .env.llm (resolved via --env-file flag, not env_file directive).
+      # To override the base image (e.g. llamacpp CUDA 13, different tritonserver version):
+      #   docker compose --env-file .env.llm -f docker-compose-prod.yml build --build-arg BASE_IMAGE=<image>
+      dockerfile: Dockerfile.${LLM_BACKEND:-vllm}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # All backend ports are published; only the active backend will have services listening.
+    #   llamacpp  → 8080 (inference), 8081 (embedding)
+    #   tensorrt  → 8100 (inference), 8101 (embedding)
+    #   vllm      → 9000–9004 (one per service entry in VLLM_SERVICES)
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+      - "8100:8100"
+      - "8101:8101"
+      - "9000:9000"
+      - "9001:9001"
+      - "9002:9002"
+      - "9003:9003"
+      - "9004:9004"
+
+    # All volumes are declared; unused ones stay empty and cost nothing.
+    #   models            → GGUF files for llamacpp
+    #   huggingface-cache → HF weights for vllm and tensorrt
+    #   tensorrt-cache    → compiled TRT engines (avoids 15–60 min recompile on restart)
+    volumes:
+      - models:/models
+      - huggingface-cache:/root/.cache/huggingface
+      - tensorrt-cache:/root/.cache/tensorrt_llm
+
+    # Model - RAM - shm_size reference
+    # 1B–3B: 4–8 GB  |  7B–8B: 8–16 GB  |  13B+: 16–32 GB
+    shm_size: "8gb"
+
+volumes:
+  models:
+  huggingface-cache:
+  tensorrt-cache:
